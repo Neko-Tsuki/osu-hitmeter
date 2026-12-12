@@ -55,18 +55,21 @@ class Overlay:
         # 任何模式下都能右键：穿透模式里靠全局热键临时放开鼠标
         self.canvas.bind("<Button-3>", self._menu)
         self.canvas.bind("<Button-2>", self._menu)   # macOS 右键
+        self._through_var = tk.BooleanVar(value=self.through)
+        self.hidden = False
+        self.user_hidden = False      # 用户主动隐藏（托盘左键 / 命令）
+        self.menu = None
         self._build_menu()
 
         self.root.update_idletasks()
         prepare_window(self.root)
         if self.through:
             self._apply_click_through(True)
-        if not self.interactive:
-            self._through_var.set(self.through)
-
-        self.hidden = False
+        self._through_var.set(self.through)
         self.feeder = None
         self.hotkey = None
+        self.tray = None
+        self.enable_tray = True
         self.cmd_server = None
         self._last_key = None
         self._last_draw_t = 0.0
@@ -112,32 +115,39 @@ class Overlay:
         self.conf["y"] = self.root.winfo_y()
         save_config(self.conf)
 
+    # ------------------------------------------------------------ 菜单
+    # 同一份 menu_spec 同时驱动：悬浮窗右键菜单、托盘菜单、Windows 原生菜单。
+    # 托盘通过命令端口来取，所以托盘菜单永远和右键菜单一致。
+    def menu_spec(self):
+        return spec_from_overlay(self)
+
     def _build_menu(self):
         self.menu = tk.Menu(self.root, tearoff=0, bg=C_BG2, fg=C_FG,
                             activebackground=C_PINK, activeforeground="#1b1b21")
-        through = tk.BooleanVar(value=self.through)
-        self.menu.add_checkbutton(label="鼠标穿透", variable=through,
-                                  command=self._toggle_through)
-        self._through_var = through
-        self.menu.add_separator()
+        self._tk_menu_items = {}
 
-        sub = tk.Menu(self.menu, tearoff=0, bg=C_BG2, fg=C_FG)
-        for s in (0.8, 1.0, 1.2, 1.5, 2.0):
-            sub.add_command(label=f"{int(s * 100)}%",
-                            command=lambda s=s: self._set_scale(s))
-        self.menu.add_cascade(label="缩放", menu=sub)
+        def build(parent, items):
+            for item in items:
+                kind = item.get("type", "command")
+                if kind == "separator":
+                    parent.add_separator()
+                elif kind == "submenu":
+                    sub = tk.Menu(parent, tearoff=0, bg=C_BG2, fg=C_FG,
+                                  activebackground=C_PINK,
+                                  activeforeground="#1b1b21")
+                    build(sub, item["items"])
+                    parent.add_cascade(label=item["label"], menu=sub)
+                elif kind == "check":
+                    parent.add_checkbutton(
+                        label=item["label"],
+                        variable=self._through_var,
+                        command=item["command"])
+                else:
+                    parent.add_command(label=item["label"], command=item["command"])
+                    if item.get("id"):
+                        self._tk_menu_items[item["id"]] = item
 
-        sub2 = tk.Menu(self.menu, tearoff=0, bg=C_BG2, fg=C_FG)
-        for o in (0.5, 0.6, 0.75, 0.88, 1.0):
-            sub2.add_command(label=f"{int(o * 100)}%",
-                             command=lambda o=o: self._set_opacity(o))
-        self.menu.add_cascade(label="不透明度", menu=sub2)
-
-        self.menu.add_separator()
-        self.menu.add_command(label="恢复位置（默认左下角）",
-                              command=self._reset_position)
-        self.menu.add_separator()
-        self.menu.add_command(label="退出", command=self.quit)
+        build(self.menu, self.menu_spec())
 
     def _reset_position(self):
         self.conf.pop("x", None)
@@ -149,29 +159,22 @@ class Overlay:
         save_config(self.conf)
 
     def _hotkey_fire(self):
-        """全局热键：在穿透 / 不穿透之间切换。"""
+        """全局热键 / 托盘 / 命令：切换鼠标穿透。"""
         if not self._alive:
             return
-        if not self.root.winfo_viewable():
-            self.root.deiconify()
-            self.hidden = False
         self.through = not self.through
-        if not self._apply_click_through(self.through):
-            self.through = not self.through
-            return
+        self._apply_click_through(self.through)
         self._through_var.set(self.through)
         self.conf["click_through"] = self.through
         save_config(self.conf)
-        log("热键切换穿透:", self.through)
+        log("切换穿透:", self.through)
 
     def _toggle_through(self):
-        # checkbutton 先改了变量再回调，所以直接用变量里的新值
-        want = bool(self._through_var.get())
-        if not self._apply_click_through(want):
-            # 平台不支持时回退，别让菜单状态和实际不一致
-            self._through_var.set(self.through)
+        """只响应右键菜单里的勾选（变量已先变）。"""
+        if bool(self._through_var.get()) == self.through:
             return
-        self.through = want
+        self.through = bool(self._through_var.get())
+        self._apply_click_through(self.through)
         self.conf["click_through"] = self.through
         save_config(self.conf)
 
@@ -190,13 +193,30 @@ class Overlay:
         log("缩放将在下次启动生效")
 
     def _menu(self, e):
+        # 不直接用 tk_popup：它内部带一段「吃掉第一次点击」的防误触宽限期，
+        # 表现为「菜单打开后，左键点别处关不掉」。
+        # 改用 post + grab_set：点窗口外立即关闭，点菜单项正常执行。
         try:
-            self.menu.tk_popup(e.x_root, e.y_root)
-        finally:
-            self.menu.grab_release()
+            self.menu.post(e.x_root, e.y_root)
+            self.menu.grab_set()
+        except tk.TclError:
+            return
+        # 键盘操作（方向键/回车）也照常可用
+        try:
+            self.menu.focus_set()
+            self.menu.bind("<Escape>", lambda _e: self.menu.unpost())
+        except tk.TclError:
+            pass
 
     def quit(self):
         self._alive = False
+        for attr in ("cmd_server", "hotkey", "tray"):
+            obj = getattr(self, attr, None)
+            if obj is not None:
+                try:
+                    obj.stop()
+                except Exception:
+                    pass
         if self.feeder is not None:
             self.feeder.stop()
         try:
@@ -214,10 +234,10 @@ class Overlay:
         has_data = snap["last_data"] > 0 and now - snap["last_data"] < 20
 
         if has_data:
-            show = self.always or playing
+            show = (self.always or playing) and not self.user_hidden
         else:
             # 没有数据时只有显式开启（--always）才显示等待提示
-            show = self.always
+            show = self.always and not self.user_hidden
 
         if show and self.hidden:
             self.root.deiconify()
@@ -414,6 +434,8 @@ class Overlay:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self._start_ipc()
         self._start_hotkey()
+        if getattr(self, "enable_tray", True):
+            self._start_tray()
         try:
             self.root.mainloop()
         finally:
@@ -422,6 +444,8 @@ class Overlay:
                 self.cmd_server.stop()
             if self.hotkey is not None:
                 self.hotkey.stop()
+            if self.tray is not None:
+                self.tray.stop()
             feeder.stop()
 
     def _start_ipc(self):
@@ -433,17 +457,84 @@ class Overlay:
             log("命令端口启动失败:", exc)
 
     def _on_command(self, cmd):
-        """处理来自 `osu-hitmeter --toggle-click-through` 等命令。"""
-        cmd = (cmd or "").strip().lower()
-        if cmd in ("toggle", "toggle-click-through"):
+        """处理来自托盘 / 命令行（`--toggle-click-through`）的请求。"""
+        cmd = (cmd or "").strip()
+        low = cmd.lower()
+        if low in ("toggle", "toggle-click-through"):
             self.root.after(0, self._hotkey_fire)
             return "toggled"
-        if cmd == "state":
+        if low == "state":
             return f"through={int(self.through)}"
-        if cmd == "quit":
+        if low == "menu":
+            return menu_json(self)
+        if low.startswith("menu "):
+            return self._dispatch_menu(low[5:])
+        if low == "show":
+            self.root.after(0, self._ensure_visible)
+            return "shown"
+        if low == "hide":
+            self.root.after(0, self._hide_window)
+            return "hidden"
+        if low == "toggle-visibility":
+            self.root.after(0, self._toggle_visibility)
+            return "toggled"
+        if low == "reset-position":
+            self.root.after(0, self._reset_position)
+            return "reset"
+        if low.startswith("opacity "):
+            try:
+                self.root.after(0, self._set_opacity, float(low.split()[1]))
+                return "ok"
+            except (ValueError, IndexError):
+                return "bad"
+        if low in ("quit", "tray-quit"):
             self.root.after(0, self.quit)
             return "bye"
         return f"unknown: {cmd}"
+
+    def _dispatch_menu(self, item_id):
+        """托盘点了菜单项，按 id 执行对应动作。"""
+        if item_id.startswith("scale:"):
+            self.root.after(0, self._set_scale, float(item_id.split(":")[1]))
+            return "ok"
+        if item_id.startswith("opacity:"):
+            self.root.after(0, self._set_opacity, float(item_id.split(":")[1]))
+            return "ok"
+        actions = {
+            "through": self._hotkey_fire,
+            "toggle-visibility": self._toggle_visibility,
+            "reset": self._reset_position,
+            "quit": self.quit,
+        }
+        action = actions.get(item_id)
+        if action is None:
+            return f"unknown: {item_id}"
+        self.root.after(0, action)
+        return "ok"
+
+    def _ensure_visible(self):
+        """从托盘点「显示悬浮窗」时，临时取消穿透并显示出来。"""
+        self.always = True
+        self.user_hidden = False
+        if self.hidden:
+            self.root.deiconify()
+            self.hidden = False
+        if self.through:
+            self._hotkey_fire()
+
+    def _hide_window(self):
+        """彻底隐藏（托盘左键/菜单「隐藏」）。不会再被 _tick 自动显示。"""
+        self.user_hidden = True
+        if not self.hidden:
+            self.root.withdraw()
+            self.hidden = True
+            self._waiting_drawn = False
+
+    def _toggle_visibility(self):
+        if self.user_hidden or self.hidden:
+            self._ensure_visible()
+        else:
+            self._hide_window()
 
     def _start_hotkey(self):
         try:
@@ -460,3 +551,74 @@ class Overlay:
                 "（可绑成桌面快捷键）")
         except Exception as exc:
             log("热键初始化失败:", exc)
+
+    def _start_tray(self):
+        """托盘菜单和右键菜单共用 menu_spec()，所以两边永远一致。"""
+        try:
+            from .tray import create_tray
+            self.tray = create_tray(self.root, self.menu_spec, self.quit,
+                                    "osu-hitmeter")
+        except Exception as exc:
+            log("托盘启动失败:", exc)
+        except Exception as exc:
+            log("热键初始化失败:", exc)
+
+
+# ---------------------------------------------------------------- 共用菜单定义
+# 右键菜单 / 托盘菜单 / Windows 原生菜单都用这一份。
+# overlay → 右键菜单；托盘通过命令端口拿 JSON 版本（见 tray_app.py）。
+
+SCALES = (0.8, 1.0, 1.2, 1.5, 2.0)
+OPACITIES = (0.5, 0.6, 0.75, 0.88, 1.0)
+
+
+def spec_from_overlay(ov):
+    """根据当前状态生成菜单项（含 ⏸ 勾选标记）。"""
+    return [
+        {"type": "command", "id": "toggle-visibility",
+         "label": "隐藏悬浮窗" if not ov.user_hidden else "显示悬浮窗",
+         "command": ov._toggle_visibility},
+        {"type": "check", "id": "through",
+         "label": "鼠标穿透  (Ctrl+Alt+H)",
+         "checked": lambda: ov.through,
+         "command": ov._toggle_through},
+        {"type": "separator"},
+        {"type": "submenu", "label": "缩放", "items": [
+            {"type": "command", "id": f"scale:{s}",
+             "label": f"{int(s * 100)}%" + ("  ✓" if abs(ov.scale - s) < 0.01 else ""),
+             "command": (lambda s=s: ov._set_scale(s))}
+            for s in SCALES]},
+        {"type": "submenu", "label": "不透明度", "items": [
+            {"type": "command", "id": f"opacity:{o}",
+             "label": f"{int(o * 100)}%" + ("  ✓" if abs(ov.opacity - o) < 0.01 else ""),
+             "command": (lambda o=o: ov._set_opacity(o))}
+            for o in OPACITIES]},
+        {"type": "separator"},
+        {"type": "command", "id": "reset", "label": "恢复位置（默认左下角）",
+         "command": ov._reset_position},
+        {"type": "separator"},
+        {"type": "command", "id": "quit", "label": "退出", "command": ov.quit},
+    ]
+
+
+def menu_json(ov):
+    """给托盘用的纯数据版本（不含 callable）。"""
+    import json
+
+    def plain(items):
+        out = []
+        for item in items:
+            if item.get("type") == "submenu":
+                out.append({"type": "submenu", "label": item["label"],
+                            "items": plain(item["items"])})
+            elif item.get("type") == "separator":
+                out.append({"type": "separator"})
+            else:
+                entry = {"type": item.get("type", "command"),
+                         "label": item["label"], "id": item.get("id")}
+                if item.get("type") == "check":
+                    entry["checked"] = bool(item["checked"]())
+                out.append(entry)
+        return out
+
+    return json.dumps(plain(spec_from_overlay(ov)), ensure_ascii=False)

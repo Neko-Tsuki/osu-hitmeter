@@ -27,6 +27,9 @@ def build_parser():
     p.add_argument("--interactive", action="store_true",
                    help="可拖动 + 右键菜单模式（默认鼠标穿透）")
     p.add_argument("--demo", action="store_true", help="使用模拟数据预览界面")
+    p.add_argument("--tray", action="store_true",
+                   help="同时显示系统托盘图标（不穿透、可绕过全屏遮挡）")
+    p.add_argument("--no-tray", action="store_true", help="不显示系统托盘图标")
     p.add_argument("--stop", action="store_true", help="关闭正在运行的悬浮窗")
     p.add_argument("--toggle-click-through", action="store_true",
                    help="切换运行中实例的鼠标穿透（可绑到桌面快捷键）")
@@ -94,6 +97,9 @@ def main(argv=None):
     overlay = None
     try:
         overlay = Overlay(shared, conf, args)
+        overlay.enable_tray = not args.no_tray
+        if args.tray:
+            overlay.enable_tray = True
         feeder.start()
 
         def _shutdown(_signum=None, _frame=None):

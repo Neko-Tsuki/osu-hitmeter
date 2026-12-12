@@ -16,12 +16,17 @@ ICON_PNG = os.path.join(ROOT, "packaging", "icon.png")
 ICON_ICO = os.path.join(ROOT, "packaging", "icon.ico")
 
 hiddenimports = collect_submodules("websockets")
+for _plat in ("_windows", "_macos", "_linux", "_hotkey", "_hotkey_windows",
+              "_hotkey_macos", "_hotkey_x11", "_tray_windows", "_tray_macos",
+              "_tray_linux"):
+    hiddenimports.append(f"osu_hitmeter.platforms.{_plat}")
+hiddenimports.append("osu_hitmeter.tray")
 
 a = Analysis(
     [ENTRY],
     pathex=[ROOT],
     binaries=[],
-    datas=[],
+    datas=[(ICON_PNG, ".")] if os.path.exists(ICON_PNG) else [],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -66,7 +71,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "osu-hitmeter",
             "CFBundleDisplayName": "osu! Hit Error Meter",
-            "CFBundleShortVersionString": "1.0.1",
+            "CFBundleShortVersionString": "1.0.2",
             "LSUIElement": True,          # 不显示 Dock 图标
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,

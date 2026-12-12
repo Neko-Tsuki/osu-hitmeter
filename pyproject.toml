@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osu-hitmeter"
-version = "1.0.1"
+version = "1.0.2"
 description = "osu!stable 实时打击延迟（hit error / UR）悬浮窗，数据来自 tosu"
 readme = "README.md"
 requires-python = ">=3.9"
