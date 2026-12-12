@@ -45,22 +45,29 @@ class Overlay:
         self.canvas.pack(fill="both", expand=True)
 
         self.drag = None
-        self.through = not self.interactive
+        # 保留上次关掉穿透的状态（热键可以关掉穿透后再点开）
+        self.through = bool(conf.get("click_through", not self.interactive))
         if self.interactive:
             self.canvas.bind("<Button-1>", self._drag_start)
             self.canvas.bind("<B1-Motion>", self._drag_move)
             self.canvas.bind("<ButtonRelease-1>", self._drag_end)
-            self.canvas.bind("<Button-3>", self._menu)
-            self.canvas.bind("<Button-2>", self._menu)   # macOS 右键
-            self._build_menu()
+            self.through = False
+        # 任何模式下都能右键：穿透模式里靠全局热键临时放开鼠标
+        self.canvas.bind("<Button-3>", self._menu)
+        self.canvas.bind("<Button-2>", self._menu)   # macOS 右键
+        self._build_menu()
 
         self.root.update_idletasks()
         prepare_window(self.root)
         if self.through:
             self._apply_click_through(True)
+        if not self.interactive:
+            self._through_var.set(self.through)
 
         self.hidden = False
         self.feeder = None
+        self.hotkey = None
+        self.cmd_server = None
         self._last_key = None
         self._last_draw_t = 0.0
         self._waiting_drawn = False
@@ -74,6 +81,9 @@ class Overlay:
                 return int(self.conf["x"]), int(self.conf["y"])
             except (TypeError, ValueError):
                 pass
+        return self._default_pos()
+
+    def _default_pos(self):
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         return self.margin, sh - self.H - 60   # 左下角，避开任务栏
@@ -105,7 +115,10 @@ class Overlay:
     def _build_menu(self):
         self.menu = tk.Menu(self.root, tearoff=0, bg=C_BG2, fg=C_FG,
                             activebackground=C_PINK, activeforeground="#1b1b21")
-        self.menu.add_checkbutton(label="鼠标穿透", command=self._toggle_through)
+        through = tk.BooleanVar(value=self.through)
+        self.menu.add_checkbutton(label="鼠标穿透", variable=through,
+                                  command=self._toggle_through)
+        self._through_var = through
         self.menu.add_separator()
 
         sub = tk.Menu(self.menu, tearoff=0, bg=C_BG2, fg=C_FG)
@@ -121,11 +134,46 @@ class Overlay:
         self.menu.add_cascade(label="不透明度", menu=sub2)
 
         self.menu.add_separator()
+        self.menu.add_command(label="恢复位置（默认左下角）",
+                              command=self._reset_position)
+        self.menu.add_separator()
         self.menu.add_command(label="退出", command=self.quit)
 
-    def _toggle_through(self):
+    def _reset_position(self):
+        self.conf.pop("x", None)
+        self.conf.pop("y", None)
+        save_config(self.conf)
+        x, y = self._default_pos()
+        self.root.geometry(f"+{x}+{y}")
+        self.conf["x"], self.conf["y"] = x, y
+        save_config(self.conf)
+
+    def _hotkey_fire(self):
+        """全局热键：在穿透 / 不穿透之间切换。"""
+        if not self._alive:
+            return
+        if not self.root.winfo_viewable():
+            self.root.deiconify()
+            self.hidden = False
         self.through = not self.through
-        self._apply_click_through(self.through)
+        if not self._apply_click_through(self.through):
+            self.through = not self.through
+            return
+        self._through_var.set(self.through)
+        self.conf["click_through"] = self.through
+        save_config(self.conf)
+        log("热键切换穿透:", self.through)
+
+    def _toggle_through(self):
+        # checkbutton 先改了变量再回调，所以直接用变量里的新值
+        want = bool(self._through_var.get())
+        if not self._apply_click_through(want):
+            # 平台不支持时回退，别让菜单状态和实际不一致
+            self._through_var.set(self.through)
+            return
+        self.through = want
+        self.conf["click_through"] = self.through
+        save_config(self.conf)
 
     def _set_opacity(self, o):
         self.opacity = o
@@ -364,8 +412,51 @@ class Overlay:
     def run(self, feeder):
         self.feeder = feeder
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self._start_ipc()
+        self._start_hotkey()
         try:
             self.root.mainloop()
         finally:
             self._alive = False
+            if self.cmd_server is not None:
+                self.cmd_server.stop()
+            if self.hotkey is not None:
+                self.hotkey.stop()
             feeder.stop()
+
+    def _start_ipc(self):
+        try:
+            from .ipc import CommandServer
+            self.cmd_server = CommandServer(self._on_command)
+            self.cmd_server.start()
+        except Exception as exc:
+            log("命令端口启动失败:", exc)
+
+    def _on_command(self, cmd):
+        """处理来自 `osu-hitmeter --toggle-click-through` 等命令。"""
+        cmd = (cmd or "").strip().lower()
+        if cmd in ("toggle", "toggle-click-through"):
+            self.root.after(0, self._hotkey_fire)
+            return "toggled"
+        if cmd == "state":
+            return f"through={int(self.through)}"
+        if cmd == "quit":
+            self.root.after(0, self.quit)
+            return "bye"
+        return f"unknown: {cmd}"
+
+    def _start_hotkey(self):
+        try:
+            from .platforms._hotkey import HotkeyWatcher
+            import os
+            key = os.environ.get("OSU_HITMETER_HOTKEY") or "ctrl+alt+h"
+            self.hotkey = HotkeyWatcher(self.root, self._hotkey_fire, key)
+            if self.hotkey.start():
+                name = self.hotkey.hotkey.upper()
+                log(f"全局热键已启用: {name}（切换鼠标穿透）")
+            else:
+                log("全局热键不可用")
+            log("也可以用: osu-hitmeter --toggle-click-through"
+                "（可绑成桌面快捷键）")
+        except Exception as exc:
+            log("热键初始化失败:", exc)

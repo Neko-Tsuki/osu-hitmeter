@@ -66,7 +66,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "osu-hitmeter",
             "CFBundleDisplayName": "osu! Hit Error Meter",
-            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleShortVersionString": "1.0.1",
             "LSUIElement": True,          # 不显示 Dock 图标
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,

@@ -43,9 +43,23 @@
 
 | 操作 | 说明 |
 |---|---|
-| 拖动位置 | 用 `--interactive` 模式启动，或右键菜单 |
-| 右键菜单 | 鼠标穿透 / 缩放 / 不透明度 / 退出 |
+| **切换鼠标穿透** | 全局热键 **Ctrl+Alt+H**，或 `osu-hitmeter --toggle-click-through` |
+| 拖动位置 | 用 `--interactive` 模式启动 |
+| 右键菜单 | 鼠标穿透 / 缩放 / 不透明度 / 恢复位置 / 退出 |
 | 关闭 | 右键菜单「退出」，或 `osu-hitmeter --stop` |
+
+穿透状态会写进配置，下次启动沿用。
+
+### 热键不生效怎么办
+
+**KDE / GNOME 的 Wayland 会话里，系统级热键注册通常收不到事件**
+（XWayland 只把指向 X 窗口的按键送进来）。这种情况下把
+`osu-hitmeter --toggle-click-through` 绑到桌面自带的快捷键上，
+效果完全一样：
+
+- KDE：系统设置 → 快捷键 → 添加命令
+  `osu-hitmeter --toggle-click-through`，随便设个键（例如 Meta+H）
+- GNOME：设置 → 键盘 → 自定义快捷键，命令同上
 
 ### 命令行参数
 
@@ -59,6 +73,7 @@ osu-hitmeter --opacity 0.75  # 不透明度
 osu-hitmeter --reset-position
 osu-hitmeter --force         # 已有实例时重启
 osu-hitmeter --stop          # 关闭
+osu-hitmeter --toggle-click-through   # 切换运行中实例的鼠标穿透
 osu-hitmeter --host 192.168.1.10 --port 24050   # 远端 tosu
 ```
 

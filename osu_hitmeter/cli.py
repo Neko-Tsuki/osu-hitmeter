@@ -28,6 +28,8 @@ def build_parser():
                    help="可拖动 + 右键菜单模式（默认鼠标穿透）")
     p.add_argument("--demo", action="store_true", help="使用模拟数据预览界面")
     p.add_argument("--stop", action="store_true", help="关闭正在运行的悬浮窗")
+    p.add_argument("--toggle-click-through", action="store_true",
+                   help="切换运行中实例的鼠标穿透（可绑到桌面快捷键）")
     p.add_argument("--force", action="store_true", help="若已有实例则先关闭再启动")
     p.add_argument("--reset-position", action="store_true", help="重置窗口位置")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -53,6 +55,15 @@ def main(argv=None):
 
     if args.stop:
         return cmd_stop()
+
+    if args.toggle_click_through:
+        from .ipc import send
+        reply = send("toggle")
+        if reply is None:
+            log("没有正在运行的实例")
+            return 1
+        print(reply)
+        return 0
 
     if args.force:
         pid = running_pid()
