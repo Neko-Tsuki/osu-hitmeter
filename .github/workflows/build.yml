@@ -1,0 +1,91 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: osu-hitmeter-linux
+          - os: windows-latest
+            artifact: osu-hitmeter-windows
+          - os: macos-latest
+            artifact: osu-hitmeter-macos
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 检查 tkinter
+        shell: bash
+        run: |
+          python -c "import tkinter; print('tkinter', tkinter.TkVersion)" || {
+            echo "tkinter 不可用"; exit 1; }
+
+      - name: 安装依赖 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libx11-6 libxext6
+          python -m pip install -r requirements.txt "pyinstaller>=6"
+
+      - name: 安装依赖 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip install -r requirements.txt "pyinstaller>=6" \
+            "pyobjc-framework-Cocoa>=10"
+
+      - name: 安装依赖 (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install -r requirements.txt "pyinstaller>=6"
+
+      - name: 构建
+        run: python -m PyInstaller packaging/osu-hitmeter.spec --noconfirm --clean
+
+      - name: 打包产物
+        if: runner.os != 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: 打包产物 (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/osu-hitmeter.app
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 压缩
+        run: |
+          cd artifacts
+          for d in */; do
+            name="${d%/}"
+            (cd "$name" && zip -r "../${name}.zip" .)
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip

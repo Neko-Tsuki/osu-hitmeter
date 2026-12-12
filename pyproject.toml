@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osu-hitmeter"
+version = "1.0.0"
+description = "osu!stable 实时打击延迟（hit error / UR）悬浮窗，数据来自 tosu"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["websockets>=12"]
+
+[project.optional-dependencies]
+macos = ["pyobjc-framework-Cocoa>=10"]
+build = ["pyinstaller>=6"]
+
+[project.scripts]
+osu-hitmeter = "osu_hitmeter.cli:main"
+
+[tool.setuptools]
+packages = ["osu_hitmeter", "osu_hitmeter.platforms"]
